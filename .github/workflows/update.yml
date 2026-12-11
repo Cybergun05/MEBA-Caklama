@@ -21,14 +21,34 @@ jobs:
         run: |
           python3 - <<'PY'
           import csv, glob, json, os, re, time, unicodedata, urllib.parse, urllib.request
-          ALIAS = {"Man City":"Manchester City","Man United":"Manchester United","Ath Madrid":"Atletico Madrid","Ath Bilbao":"Athletic Bilbao","Sociedad":"Real Sociedad","Betis":"Real Betis","Vallecano":"Rayo Vallecano","Celta":"Celta Vigo","Espanol":"Espanyol","Nott'm Forest":"Nottingham Forest","Newcastle":"Newcastle United","Tottenham":"Tottenham Hotspur","West Ham":"West Ham United","Wolves":"Wolverhampton Wanderers","Leeds":"Leeds United","Leicester":"Leicester City","Brighton":"Brighton and Hove Albion","Ein Frankfurt":"Eintracht Frankfurt","M'gladbach":"Borussia Monchengladbach","Dortmund":"Borussia Dortmund","Leverkusen":"Bayer Leverkusen","Paris SG":"Paris Saint-Germain","St Etienne":"Saint-Etienne","Inter":"Inter Milan","Milan":"AC Milan","Roma":"AS Roma"}
+          UA = "MEBA-Caklama/1.0 (https://github.com/Cybergun05/MEBA-Caklama)"
+          ALIAS = {"Man City":"Manchester City","Man United":"Manchester United","Ath Madrid":"Atletico Madrid","Ath Bilbao":"Athletic Bilbao","Sociedad":"Real Sociedad","Betis":"Real Betis","Vallecano":"Rayo Vallecano","Celta":"Celta Vigo","Espanol":"Espanyol","Alaves":"Deportivo Alaves","Oviedo":"Real Oviedo","Nott'm Forest":"Nottingham Forest","Newcastle":"Newcastle United","Tottenham":"Tottenham Hotspur","West Ham":"West Ham United","Wolves":"Wolverhampton Wanderers","Leeds":"Leeds United","Leicester":"Leicester City","Brighton":"Brighton and Hove Albion","Ein Frankfurt":"Eintracht Frankfurt","M'gladbach":"Borussia Monchengladbach","Dortmund":"Borussia Dortmund","Leverkusen":"Bayer Leverkusen","Bayern Munich":"Bayern Munich","FC Koln":"1. FC Koln","Mainz":"1. FSV Mainz 05","Hoffenheim":"TSG Hoffenheim","St Pauli":"FC St. Pauli","Stuttgart":"VfB Stuttgart","Wolfsburg":"VfL Wolfsburg","Union Berlin":"1. FC Union Berlin","Freiburg":"SC Freiburg","Augsburg":"FC Augsburg","Heidenheim":"1. FC Heidenheim","Verona":"Hellas Verona","Inter":"Inter Milan","Milan":"AC Milan","Roma":"AS Roma","Paris SG":"Paris Saint-Germain","Marseille":"Olympique de Marseille","Lyon":"Olympique Lyonnais","Monaco":"AS Monaco","Lille":"Lille OSC","Nice":"OGC Nice","Rennes":"Stade Rennais","Lens":"RC Lens","Strasbourg":"RC Strasbourg","Nantes":"FC Nantes","Toulouse":"Toulouse FC","Reims":"Stade de Reims","St Etienne":"AS Saint-Etienne"}
+          BAD = ("women", "ladies", "season", "stadium", "list of", "derby", "academy", "reserves")
           def slug(n):
               n = unicodedata.normalize("NFD", n.lower())
               n = "".join(c for c in n if not unicodedata.combining(c))
               return re.sub(r"[^a-z0-9]+", "-", n).strip("-")
           def get(url):
-              req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+              req = urllib.request.Request(url, headers={"User-Agent": UA})
               return urllib.request.urlopen(req, timeout=30).read()
+          def wiki(name):
+              q = urllib.parse.urlencode({"action": "query", "generator": "search", "gsrsearch": name + " football club", "gsrlimit": "5", "prop": "pageimages", "piprop": "thumbnail", "pithumbsize": "200", "format": "json"})
+              data = json.loads(get("https://en.wikipedia.org/w/api.php?" + q))
+              pages = sorted(((data.get("query") or {}).get("pages") or {}).values(), key=lambda p: p.get("index", 99))
+              for p in pages:
+                  title = p.get("title", "").lower()
+                  th = (p.get("thumbnail") or {}).get("source")
+                  if not th or any(b in title for b in BAD):
+                      continue
+                  if th.lower().endswith((".jpg", ".jpeg")):
+                      continue
+                  return th
+              return None
+          def tsdb(name):
+              data = json.loads(get("https://www.thesportsdb.com/api/v1/json/3/searchteams.php?t=" + urllib.parse.quote(name)))
+              L = data.get("teams") or []
+              L = [x for x in L if x.get("strSport") == "Soccer"] or L
+              return L[0].get("strBadge") if L else None
           teams = set()
           for f in glob.glob("data/*.csv"):
               with open(f, encoding="utf-8-sig", errors="replace") as fh:
@@ -38,19 +58,36 @@ jobs:
                           if v:
                               teams.add(v)
           os.makedirs("logos", exist_ok=True)
+          fails = 0
+          tsdb_ok = True
           for t in sorted(teams):
               path = "logos/%s.png" % slug(t)
               if os.path.exists(path):
                   continue
+              name = ALIAS.get(t, t)
+              url = None
               try:
-                  q = urllib.parse.quote(ALIAS.get(t, t))
-                  data = json.loads(get("https://www.thesportsdb.com/api/v1/json/3/searchteams.php?t=" + q))
-                  L = data.get("teams") or []
-                  L = [x for x in L if x.get("strSport") == "Soccer"] or L
-                  url = L[0].get("strBadge") if L else None
-                  if not url:
-                      print("LOGO TAPYLMADY:", t)
-                      continue
+                  url = wiki(name)
+                  fails = 0
+              except Exception as e:
+                  fails += 1
+                  print("WIKI ÝALŇYŞLYK:", t, e)
+              if not url and tsdb_ok:
+                  try:
+                      url = tsdb(name)
+                      time.sleep(2.5)
+                  except Exception as e:
+                      print("TSDB ÝALŇYŞLYK:", t, e)
+                      if "403" in str(e):
+                          tsdb_ok = False
+              if not url:
+                  print("LOGO TAPYLMADY:", t)
+                  if fails >= 8:
+                      print("Wikipedia elýeterli däl, duruzyldy")
+                      break
+                  time.sleep(0.5)
+                  continue
+              try:
                   img = get(url)
                   if len(img) < 500:
                       print("LOGO ÝALŇYŞ:", t)
@@ -58,8 +95,8 @@ jobs:
                   open(path, "wb").write(img)
                   print("OK:", t)
               except Exception as e:
-                  print("ÝALŇYŞLYK:", t, e)
-              time.sleep(2.5)
+                  print("ÝÜKLEME ÝALŇYŞLYK:", t, e)
+              time.sleep(0.5)
           PY
       - name: Üýtgeşmeleri sakla
         run: |
